@@ -4,13 +4,11 @@ locals {
 }
 
 # A tag-based resource group, which costs nothing: it lists every resource tagged with its name.
-resource "aws_resourcegroups_group" "this" {
-  name = local.name
+module "rg" {
+  source  = "libre-devops/resource-group/aws"
+  version = "~> 6.0"
 
-  resource_query {
-    query = jsonencode({
-      ResourceTypeFilters = ["AWS::AllSupported"]
-      TagFilters          = [{ Key = "ResourceGroup", Values = [local.name] }]
-    })
+  resource_groups = {
+    (local.name) = {}
   }
 }

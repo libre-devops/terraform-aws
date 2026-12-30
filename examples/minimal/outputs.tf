@@ -1,9 +1,9 @@
 output "resource_group_arn" {
   description = "The ARN of the resource group."
-  value       = aws_resourcegroups_group.this.arn
+  value       = module.rg.arns[local.name]
 }
 
 output "resource_group_name" {
   description = "The name of the resource group."
-  value       = aws_resourcegroups_group.this.name
+  value       = module.rg.names[local.name]
 }
