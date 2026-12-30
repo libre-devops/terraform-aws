@@ -140,6 +140,38 @@ Describe 'The engine, with the helpers stubbed' {
         $run.Init.DefaultRegion | Should -Be 'from-the-environment'
     }
 
+    It 'installs a full Terraform version with tenv itself' {
+        $bin = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $bin | Out-Null
+        $calls = Join-Path $bin 'calls.txt'
+        Set-Content -Path (Join-Path $bin 'tenv') -Value "#!/usr/bin/env bash`necho `"`$*`" >> '$calls'`n"
+        chmod +x (Join-Path $bin 'tenv')
+        $run = Invoke-StubbedEngine -EngineArgs '-TerraformVersion', '1.17.3' -Environment @{ PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH" }
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        Get-Content $calls | Should -Be @('tf install 1.17.3', 'tf use 1.17.3')
+    }
+
+    It 'leaves a version prefix to the helper' {
+        $bin = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $bin | Out-Null
+        $calls = Join-Path $bin 'calls.txt'
+        Set-Content -Path (Join-Path $bin 'tenv') -Value "#!/usr/bin/env bash`necho `"`$*`" >> '$calls'`n"
+        chmod +x (Join-Path $bin 'tenv')
+        $run = Invoke-StubbedEngine -EngineArgs '-TerraformVersion', '1.17' -Environment @{ PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH" }
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        Test-Path $calls | Should -BeFalse
+    }
+
+    It 'stops when tenv cannot install the version' {
+        $bin = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $bin | Out-Null
+        Set-Content -Path (Join-Path $bin 'tenv') -Value "#!/usr/bin/env bash`nexit 3`n"
+        chmod +x (Join-Path $bin 'tenv')
+        $run = Invoke-StubbedEngine -EngineArgs '-TerraformVersion', '1.17.3' -Environment @{ PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH" }
+        $run.ExitCode | Should -Be 1
+        $run.Init | Should -BeNullOrEmpty
+    }
+
     It 'refuses an apply without a plan' {
         $run = Invoke-StubbedEngine -EngineArgs '-RunTerraformPlan', 'false', '-RunTerraformApply', 'true'
         $run.ExitCode | Should -Be 1

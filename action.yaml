@@ -108,7 +108,7 @@ inputs:
     required: false
     default: "true"
   terraform-version:
-    description: 'Terraform version, e.g. "1.17.3" or "latest".'
+    description: 'Terraform version: a full version such as "1.17.3", a prefix such as "1.17" for its newest patch, "latest" or "latest-1".'
     required: false
     default: "latest"
 

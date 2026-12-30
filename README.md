@@ -192,7 +192,7 @@ Every input is optional. Booleans are the strings `true` and `false`.
 | Input | Default | Description |
 |-------|---------|-------------|
 | `install-tenv-terraform` | `true` | Install Terraform via tenv. |
-| `terraform-version` | `latest` | Terraform version, e.g. "1.17.3" or "latest". |
+| `terraform-version` | `latest` | Terraform version: a full version such as "1.17.3", a prefix such as "1.17" for its newest patch, "latest" or "latest-1". |
 
 ### Linting, scanning and policy
 
