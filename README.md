@@ -87,12 +87,20 @@ repository:
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
         "StringEquals": { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
-        "StringLike": { "token.actions.githubusercontent.com:sub": "repo:<owner>/<repository>:*" }
+        "StringLike": { "token.actions.githubusercontent.com:sub": "repo:<owner>@<owner id>/<repository>@<repository id>:*" }
       }
     }
   ]
 }
 ```
+
+GitHub writes the subject of a repository created after 15 July 2026 with ids in it, as above. An
+older repository sends `repo:<owner>/<repository>:...` until it opts in to immutable subjects, and
+`gh api repos/<owner>/<repository>/actions/oidc/customization/sub` shows which form a repository
+sends. A subject the trust policy does not match fails with
+`Not authorized to perform sts:AssumeRoleWithWebIdentity`. The
+[account bootstrap](https://github.com/libre-devops/terraform-aws-account-bootstrap) builds the
+provider, the role and the state bucket, and publishes them to the organisation.
 
 The account id is masked in the logs unless `mask-aws-account-id` is false. With
 `use-aws-oidc-login: false` the action signs in to nothing, and Terraform uses the credentials the
