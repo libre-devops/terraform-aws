@@ -17,10 +17,10 @@ BeforeAll {
     # Runs a copy of the engine with every helper replaced by a stub, so that nothing is installed,
     # no cloud is called and Terraform never starts. Returns the exit code and what init was given.
     function Invoke-StubbedEngine {
-        param([string[]]$EngineArgs = @(), [hashtable]$Environment = @{})
+        param([string[]]$EngineArgs = @(), [hashtable]$Environment = @{}, [string[]]$Stacks = @('one'))
 
         $work = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path (Join-Path $work 'stacks/one') -Force | Out-Null
+        foreach ($stack in $Stacks) { New-Item -ItemType Directory -Path (Join-Path $work "stacks/$stack") -Force | Out-Null }
         Copy-Item $EnginePath $work
 
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($EnginePath, [ref]$null, [ref]$null)
@@ -39,7 +39,8 @@ function Invoke-LdoTerraformInit {
         InitArgs = @($InitArgs)
         Region = $env:AWS_REGION
         DefaultRegion = $env:AWS_DEFAULT_REGION
-    } | ConvertTo-Json -Compress | Set-Content -Path $env:LDO_TEST_INIT_RECORD
+        Stack = (Split-Path $CodePath -Leaf)
+    } | ConvertTo-Json -Compress | Add-Content -Path $env:LDO_TEST_INIT_RECORD
 }
 '@
         Set-Content -Path (Join-Path $work 'Import-LdoHelpers.ps1') -Value (@($quiet) + $stub)
@@ -52,17 +53,19 @@ function Invoke-LdoTerraformInit {
             $env:LDO_TEST_INIT_RECORD = $record
             Push-Location $work
             $output = & pwsh -NoLogo -NoProfile -File (Join-Path $work 'Invoke-LdoTerraform.ps1') `
-                -TerraformCodeLocation stacks -TerraformStackToRunJson '["one"]' @EngineArgs 2>&1
+                -TerraformCodeLocation stacks -TerraformStackToRunJson (ConvertTo-Json -Compress -InputObject @($Stacks)) @EngineArgs 2>&1
             $code = $LASTEXITCODE
         }
         finally {
             Pop-Location
             foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         }
+        $inits = if (Test-Path $record) { @(Get-Content $record | ForEach-Object { $_ | ConvertFrom-Json }) } else { @() }
         [pscustomobject]@{
             ExitCode = $code
             Output = ($output | Out-String)
-            Init = if (Test-Path $record) { Get-Content -Raw $record | ConvertFrom-Json } else { $null }
+            Init = if ($inits.Count -gt 0) { $inits[0] } else { $null }
+            Stacks = @($inits.Stack)
         }
     }
 }
@@ -138,6 +141,19 @@ Describe 'The engine, with the helpers stubbed' {
         $run.ExitCode | Should -Be 0 -Because $run.Output
         $run.Init.Region | Should -Be 'from-the-environment'
         $run.Init.DefaultRegion | Should -Be 'from-the-environment'
+    }
+
+    It 'runs the stacks in the order given' {
+        $run = Invoke-StubbedEngine -Stacks '01-network', '02_app', '03-data'
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Stacks | Should -Be @('01-network', '02_app', '03-data')
+    }
+
+    It 'destroys numbered stacks last first, whether the number ends in a hyphen or an underscore' {
+        $run = Invoke-StubbedEngine -Stacks '01-network', '02_app', '03-data', '10-edge' `
+            -EngineArgs '-RunTerraformPlan', 'false', '-RunTerraformPlanDestroy', 'true'
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Stacks | Should -Be @('10-edge', '03-data', '02_app', '01-network')
     }
 
     It 'installs a full Terraform version with tenv itself' {

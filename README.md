@@ -49,7 +49,9 @@ jobs:
       id-token: write   # required for GitHub OIDC
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Terraform plan
         uses: libre-devops/terraform-aws@v1

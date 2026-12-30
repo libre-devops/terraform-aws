@@ -19,7 +19,7 @@ default:
 update-ldo-pwsh:
     if (Get-Module -ListAvailable LibreDevOpsHelpers) { Update-Module LibreDevOpsHelpers -Force; Write-Host 'Updated LibreDevOpsHelpers to the latest from PSGallery.' } else { Install-Module LibreDevOpsHelpers -Scope CurrentUser -Force -AllowClobber; Write-Host 'Installed LibreDevOpsHelpers from PSGallery.' }
 
-# Analyzer, format check, example validate, and the Pester tests.
+# Analyzer, format check, and example validate. The Pester tests are `just test`.
 validate:
     #!/usr/bin/env pwsh
     Set-StrictMode -Version Latest
