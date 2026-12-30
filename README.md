@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Terraform plan
-        uses: libre-devops/terraform-aws@v1
+        uses: libre-devops/terraform-aws@d1601834a73797649d19b770943ec9f726cb2258 # v1.0.1
         with:
           terraform-code-location: examples
           terraform-stack-to-run-json: '["complete"]'
@@ -66,8 +66,8 @@ jobs:
 
 Add `run-terraform-apply: true` to apply the saved plan. A destroy is a run of its own:
 `run-terraform-plan: false`, `run-terraform-plan-destroy: true` and `run-terraform-destroy: true`.
-The lint and scan gates are skipped on a destroy run. In your own workflows, pin the action by
-commit SHA rather than by `v1`.
+The lint and scan gates are skipped on a destroy run. A moving `v1` tag exists, but the examples
+here use a pinned commit.
 
 ### Sign-in
 
@@ -147,7 +147,7 @@ nothing, so it can run on every pull request. It needs `terraform` on the path.
 
 ```yaml
       - name: Check the Terraform policies
-        uses: libre-devops/terraform-aws/policy@v1
+        uses: libre-devops/terraform-aws/policy@d1601834a73797649d19b770943ec9f726cb2258 # v1.0.1
         with:
           policies-path: policies
           tests-path: tests   # empty when the tests are beside the policies
