@@ -120,8 +120,9 @@ terraform {
 ```
 
 The action passes the rest to `terraform init`: `backend-bucket` as the bucket, `backend-region` as
-its region (when empty, the backend uses `aws-region`), and a state key for each stack,
-`<repository>-<stack>.tfstate`. `terraform-workspace` (default `dev`) separates environments within
+its region (when empty, the backend uses `aws-region`), and a state key for each stack: the
+repository name, then the stack's path with hyphens, such as
+`terraform-aws-tags-examples-minimal.tfstate`. `terraform-workspace` (default `dev`) separates environments within
 that key: S3 holds a workspace's state under `env:/<workspace>/`.
 
 Init runs with `-reconfigure` and no `-upgrade`, so a stack's `.terraform.lock.hcl` decides the

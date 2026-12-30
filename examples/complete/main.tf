@@ -12,10 +12,11 @@ locals {
 }
 
 # A tag-based resource group, which costs nothing. It lists the buckets, keys and secrets tagged
-# with its name, and carries the git context the action exports.
+# with its name, and carries the git context the action exports. AWS takes only letters, digits,
+# spaces, underscores, dots and hyphens in a group's description.
 resource "aws_resourcegroups_group" "this" {
   name        = local.name
-  description = "Resources of ${var.short} in ${terraform.workspace}, by the ResourceGroup tag."
+  description = "Resources of ${var.short} in ${terraform.workspace} by the ResourceGroup tag."
 
   resource_query {
     type = "TAG_FILTERS_1_0"
