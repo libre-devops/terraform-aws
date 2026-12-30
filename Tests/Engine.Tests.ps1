@@ -1,0 +1,237 @@
+BeforeAll {
+    $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $script:EnginePath = Join-Path $RepoRoot 'Invoke-LdoTerraform.ps1'
+
+    # The names of the inputs an action declares, and the text of its runs section.
+    function Get-ActionPart {
+        param([string]$Action)
+        $text = Get-Content -Raw (Join-Path $RepoRoot $Action)
+        $inputs, $runs = ($text -split '(?m)^inputs:')[1] -split '(?m)^runs:'
+        [pscustomobject]@{
+            Text = $text
+            Inputs = [regex]::Matches($inputs, '(?m)^  ([a-z][a-z0-9-]*):').ForEach{ $_.Groups[1].Value }
+            Runs = $runs
+        }
+    }
+
+    # Runs a copy of the engine with every helper replaced by a stub, so that nothing is installed,
+    # no cloud is called and Terraform never starts. Returns the exit code and what init was given.
+    function Invoke-StubbedEngine {
+        param([string[]]$EngineArgs = @(), [hashtable]$Environment = @{})
+
+        $work = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $work 'stacks/one') -Force | Out-Null
+        Copy-Item $EnginePath $work
+
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($EnginePath, [ref]$null, [ref]$null)
+        $helpers = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) |
+            ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -match '^\w+-Ldo\w+$' } | Sort-Object -Unique
+        $quiet = $helpers | ForEach-Object { "function $_ { }" }
+        $stub = @'
+function ConvertTo-LdoBoolean { param($Value) "$Value" -eq 'true' }
+function ConvertTo-LdoNull { param($Value) if ([string]::IsNullOrWhiteSpace($Value)) { $null } else { $Value } }
+function New-LdoSpanId { 'span' }
+function Get-LdoTerraformStackFolders { param($CodeRoot, $StacksToRun) $StacksToRun | ForEach-Object { Join-Path $CodeRoot $_ } }
+function Write-LdoLog { param($Level, $Message) if ($Level -eq 'ERROR') { [Console]::Error.WriteLine($Message) } }
+function Invoke-LdoTerraformInit {
+    param($CodePath, [string[]]$InitArgs, [switch]$CreateBackendKey, $StackFolderName, $BackendKeyPrefix, $BackendKeySuffix)
+    [pscustomobject]@{
+        InitArgs = @($InitArgs)
+        Region = $env:AWS_REGION
+        DefaultRegion = $env:AWS_DEFAULT_REGION
+    } | ConvertTo-Json -Compress | Set-Content -Path $env:LDO_TEST_INIT_RECORD
+}
+'@
+        Set-Content -Path (Join-Path $work 'Import-LdoHelpers.ps1') -Value (@($quiet) + $stub)
+
+        $record = Join-Path $work 'init.json'
+        $saved = @{}
+        foreach ($name in @($Environment.Keys) + 'LDO_TEST_INIT_RECORD') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        try {
+            foreach ($name in $Environment.Keys) { [Environment]::SetEnvironmentVariable($name, $Environment[$name]) }
+            $env:LDO_TEST_INIT_RECORD = $record
+            Push-Location $work
+            $output = & pwsh -NoLogo -NoProfile -File (Join-Path $work 'Invoke-LdoTerraform.ps1') `
+                -TerraformCodeLocation stacks -TerraformStackToRunJson '["one"]' @EngineArgs 2>&1
+            $code = $LASTEXITCODE
+        }
+        finally {
+            Pop-Location
+            foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
+        [pscustomobject]@{
+            ExitCode = $code
+            Output = ($output | Out-String)
+            Init = if (Test-Path $record) { Get-Content -Raw $record | ConvertFrom-Json } else { $null }
+        }
+    }
+}
+
+Describe 'Invoke-LdoTerraform.ps1' {
+
+    It 'exists at the repository root' {
+        Test-Path $EnginePath | Should -BeTrue
+    }
+
+    It 'parses without syntax errors' {
+        $errors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path $EnginePath), [ref]$null, [ref]$errors) | Out-Null
+        $errors | Should -BeNullOrEmpty
+    }
+
+    It 'declares the expected run-* parameters' -ForEach @(
+        'RunTerraformInit', 'RunTerraformValidate', 'RunTerraformPlan',
+        'RunTerraformPlanDestroy', 'RunTerraformApply', 'RunTerraformDestroy',
+        'RunTfLint', 'RunTrivy', 'RunConftest', 'RunTfPolicy'
+    ) {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path $EnginePath), [ref]$null, [ref]$null)
+        $names = $ast.ParamBlock.Parameters.Name.VariablePath.UserPath
+        $names | Should -Contain $_
+    }
+
+    It 'declares the AWS parameters, and none for another cloud' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path $EnginePath), [ref]$null, [ref]$null)
+        $names = $ast.ParamBlock.Parameters.Name.VariablePath.UserPath
+        foreach ($name in 'AwsRegion', 'BackendBucket', 'BackendRegion') { $names | Should -Contain $name }
+        $names -match 'Azure|^Arm|Firewall|Nsp|Lock|Subscription|KeyVault|Storage' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'The engine, with the helpers stubbed' {
+
+    It 'adds the state bucket and its region to the init args' {
+        $run = Invoke-StubbedEngine -EngineArgs '-BackendBucket', 'my-state', '-BackendRegion', 'eu-west-1'
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Init.InitArgs | Should -Be @('-reconfigure', '-backend-config=bucket=my-state', '-backend-config=region=eu-west-1')
+    }
+
+    It 'adds nothing to the init args when no bucket or region is given' {
+        $run = Invoke-StubbedEngine
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Init.InitArgs | Should -Be @('-reconfigure')
+    }
+
+    It 'leaves a bucket that the init args already set' {
+        $run = Invoke-StubbedEngine -EngineArgs @(
+            '-TerraformInitExtraArgsJson', '["-reconfigure","-backend-config=bucket=theirs"]',
+            '-BackendBucket', 'mine', '-BackendRegion', 'eu-west-1')
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Init.InitArgs | Should -Be @('-reconfigure', '-backend-config=bucket=theirs', '-backend-config=region=eu-west-1')
+    }
+
+    It 'exports the region as AWS_REGION and AWS_DEFAULT_REGION' {
+        $run = Invoke-StubbedEngine -EngineArgs '-AwsRegion', 'eu-west-2' -Environment @{
+            AWS_REGION = 'from-the-environment'; AWS_DEFAULT_REGION = 'from-the-environment'
+        }
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Init.Region | Should -Be 'eu-west-2'
+        $run.Init.DefaultRegion | Should -Be 'eu-west-2'
+    }
+
+    It 'leaves the region of the environment when none is given' {
+        $run = Invoke-StubbedEngine -Environment @{
+            AWS_REGION = 'from-the-environment'; AWS_DEFAULT_REGION = 'from-the-environment'
+        }
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Init.Region | Should -Be 'from-the-environment'
+        $run.Init.DefaultRegion | Should -Be 'from-the-environment'
+    }
+
+    It 'refuses an apply without a plan' {
+        $run = Invoke-StubbedEngine -EngineArgs '-RunTerraformPlan', 'false', '-RunTerraformApply', 'true'
+        $run.ExitCode | Should -Be 1
+        $run.Init | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'The scripts and the actions that call them' {
+
+    It '<_> parses without syntax errors' -ForEach @('Import-LdoHelpers.ps1', 'policy/Invoke-LdoTerraformPolicy.ps1') {
+        $errors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $RepoRoot $_), [ref]$null, [ref]$errors) | Out-Null
+        $errors | Should -BeNullOrEmpty
+    }
+
+    # An input nobody passes on, or a parameter that is not there or gets nothing, is only seen when it is used.
+    It '<Action> uses every input it declares, and passes <Script> every parameter it has and no other' -ForEach @(
+        @{ Action = 'action.yaml'; Script = 'Invoke-LdoTerraform.ps1' }
+        @{ Action = 'policy/action.yaml'; Script = 'policy/Invoke-LdoTerraformPolicy.ps1' }
+    ) {
+        $part = Get-ActionPart -Action $Action
+        foreach ($name in $part.Inputs) {
+            $part.Runs | Should -Match "inputs\.$name(?![\w-])"
+        }
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $RepoRoot $Script), [ref]$null, [ref]$null)
+        $parameters = $ast.ParamBlock.Parameters.Name.VariablePath.UserPath
+        $passed = [regex]::Matches($part.Runs, '(?m)^          -(\w+)\s').ForEach{ $_.Groups[1].Value }
+        foreach ($name in $passed) { $parameters | Should -Contain $name }
+        foreach ($name in $parameters) { $passed | Should -Contain $name }
+    }
+
+    # An input written into a script is run as script, whatever it holds.
+    It '<_> puts no input into the text of a script' -ForEach @('action.yaml', 'policy/action.yaml') {
+        $part = Get-ActionPart -Action $_
+        $scripts = [regex]::Matches($part.Runs, '(?ms)^      run: \|\r?\n(.*?)(?=^    - |\z)').ForEach{ $_.Groups[1].Value }
+        $scripts.Count | Should -BeGreaterThan 0
+        foreach ($script in $scripts) { $script | Should -Not -Match '\$\{\{' }
+    }
+
+    It 'action.yaml has no input for another cloud, and takes no access keys' {
+        $part = Get-ActionPart -Action 'action.yaml'
+        $part.Inputs -match 'azure|^arm-|firewall|nsp|lock|subscription' | Should -BeNullOrEmpty
+        $part.Text | Should -Not -Match 'access-key|session-token'
+    }
+
+    It 'action.yaml stops before the sign-in when the role or the region is missing' -ForEach @(
+        @{ Role = ''; Region = ''; Code = 1; Says = 'set aws-role-arn and aws-region' }
+        @{ Role = ''; Region = 'eu-west-2'; Code = 1; Says = 'set aws-role-arn\.' }
+        @{ Role = 'arn:aws:iam::111122223333:role/example'; Region = ''; Code = 1; Says = 'set aws-region\.' }
+        @{ Role = 'arn:aws:iam::111122223333:role/example'; Region = 'eu-west-2'; Code = 0; Says = '^$' }
+    ) {
+        $part = Get-ActionPart -Action 'action.yaml'
+        $step = [regex]::Match($part.Runs, '(?ms)^    - name: Check the sign-in inputs\r?\n(.*?)(?=^    - )').Groups[1].Value
+        $step | Should -Match "if: \$\{\{ inputs\.use-aws-oidc-login == 'true' \}\}"
+        $check = Join-Path $TestDrive 'check.ps1'
+        Set-Content -Path $check -Value ([regex]::Match($step, '(?ms)^      run: \|\r?\n(.*)').Groups[1].Value)
+        $saved = @{}
+        $set = @{ LDO_IN_AWS_ROLE_ARN = $Role; LDO_IN_AWS_REGION = $Region; AWS_REGION = ''; AWS_DEFAULT_REGION = '' }
+        foreach ($name in $set.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        try {
+            foreach ($name in $set.Keys) { [Environment]::SetEnvironmentVariable($name, $set[$name]) }
+            $output = (& pwsh -NoLogo -NoProfile -File $check 2>&1 | Out-String).Trim()
+            $LASTEXITCODE | Should -Be $Code
+            $output | Should -Match $Says
+        }
+        finally {
+            foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
+    }
+
+    It 'action.yaml signs in with GitHub OIDC only when use-aws-oidc-login is true' {
+        $part = Get-ActionPart -Action 'action.yaml'
+        $step = [regex]::Match($part.Runs, '(?ms)^    - name: AWS sign-in \(OIDC\)\r?\n(.*?)(?=^    - )').Groups[1].Value
+        $step | Should -Match "if: \$\{\{ inputs\.use-aws-oidc-login == 'true' \}\}"
+        $step | Should -Match 'uses: aws-actions/configure-aws-credentials@[0-9a-f]{40} # v\d+\.\d+\.\d+'
+        $step | Should -Match 'role-to-assume: \$\{\{ inputs\.aws-role-arn \}\}'
+    }
+
+    It '<_> pins every action it uses by commit' -ForEach @(
+        'action.yaml', 'policy/action.yaml', '.github/workflows/ci.yml'
+    ) {
+        $text = Get-Content -Raw (Join-Path $RepoRoot $_)
+        $used = [regex]::Matches($text, '(?m)^\s*-?\s*uses:\s*(\S+)').ForEach{ $_.Groups[1].Value } | Where-Object { $_ -notlike './*' }
+        foreach ($action in $used) { $action | Should -Match '@[0-9a-f]{40}$' }
+    }
+
+    It 'the README lists every input of action.yaml' {
+        $readme = Get-Content -Raw (Join-Path $RepoRoot 'README.md')
+        foreach ($name in (Get-ActionPart -Action 'action.yaml').Inputs) {
+            $readme | Should -Match ([regex]::Escape("| ``$name`` |"))
+        }
+    }
+}
